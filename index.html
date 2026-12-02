@@ -384,6 +384,17 @@
     font-size: 0.78rem;
   }
   .footer a { color: var(--muted); }
+  .footer-actions { margin-top: 10px; display: flex; gap: 8px; justify-content: center; }
+  .footer-btn {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 0.78rem;
+    cursor: pointer;
+  }
+  .footer-btn:hover { color: var(--text); background: var(--surface); }
 
   @media (max-width: 480px) {
     h1 { font-size: 1.3rem; }
@@ -414,6 +425,11 @@
 
   <div class="footer">
     データはこのブラウザのlocalStorageに保存されています
+    <div class="footer-actions">
+      <button class="footer-btn" onclick="exportData()">⬇ JSONエクスポート</button>
+      <button class="footer-btn" onclick="document.getElementById('importInput').click()">⬆ JSONインポート</button>
+      <input type="file" id="importInput" accept="application/json,.json" hidden onchange="importData(event)">
+    </div>
   </div>
 </div>
 
@@ -450,6 +466,23 @@
       <button class="btn btn-secondary" onclick="resetCustomColors()" style="margin-right:auto">今のテーマに戻す</button>
       <button class="btn btn-secondary" onclick="closeModal()">キャンセル</button>
       <button class="btn btn-primary" onclick="saveCustomTheme()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- Import Modal -->
+<div class="modal-bg" id="importModalBg" onmousedown="bgPressed = event.target === this" onclick="closeModalIfBg(event)">
+  <div class="modal">
+    <h2>JSONをインポート</h2>
+    <p id="importSummary" style="margin-bottom:8px"></p>
+    <div class="field-hint">
+      <b>追記</b>：今の設定を残したまま追加します（同じホストのマシンはまとめ、同じマシン・ポート・パスのプロジェクトは重複として省きます。テーマは変更しません）<br>
+      <b>上書き</b>：今の設定をすべて置き換えます（テーマも読み込みます）
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-secondary" onclick="closeModal()" style="margin-right:auto">キャンセル</button>
+      <button class="btn btn-secondary" onclick="applyImport('merge')">追記</button>
+      <button class="btn btn-primary" onclick="applyImport('replace')">上書き</button>
     </div>
   </div>
 </div>
@@ -717,6 +750,8 @@
   function closeModal() {
     document.getElementById('modalBg').classList.remove('show');
     document.getElementById('machineModalBg').classList.remove('show');
+    document.getElementById('importModalBg').classList.remove('show');
+    pendingImport = null;
     const themeModal = document.getElementById('themeModalBg');
     if (themeModal.classList.contains('show')) {
       themeModal.classList.remove('show');
@@ -861,12 +896,108 @@
     const itemOpen = document.getElementById('modalBg').classList.contains('show');
     const machineOpen = document.getElementById('machineModalBg').classList.contains('show');
     const themeOpen = document.getElementById('themeModalBg').classList.contains('show');
+    const importOpen = document.getElementById('importModalBg').classList.contains('show');
+    if (importOpen) {
+      if (e.key === 'Escape') closeModal();
+      return;  // Enter では誤操作を避けるため何もしない
+    }
     if (!itemOpen && !machineOpen && !themeOpen) return;
     if (e.key === 'Escape') closeModal();
     if (e.key === 'Enter' && !e.isComposing) {
       if (itemOpen) saveItem(); else if (machineOpen) saveMachine(); else saveCustomTheme();
     }
   });
+
+  // マシン・プロジェクト・テーマ設定を JSON ファイルとして書き出す
+  function exportData() {
+    const payload = {
+      app: 'console-hub',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      data: loadData(),
+      theme: storedTheme(),
+      customTheme: loadCustomColors(),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `console-hub-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  // エクスポートした JSON を読み込んで現在の設定を置き換える
+  function importData(e) {
+    const file = e.target.files[0];
+    e.target.value = '';  // 同じファイルを再選択できるように
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      let json;
+      try { json = JSON.parse(reader.result); } catch (err) {
+        alert('JSONの読み込みに失敗しました');
+        return;
+      }
+      const data = json && json.data;
+      if (!data || !Array.isArray(data.machines) || !Array.isArray(data.items)) {
+        alert('Console Hub のエクスポートファイルではありません');
+        return;
+      }
+      pendingImport = json;
+      document.getElementById('importSummary').textContent =
+        `マシン ${data.machines.length} 件・プロジェクト ${data.items.length} 件を読み込みます。`;
+      document.getElementById('importModalBg').classList.add('show');
+    };
+    reader.readAsText(file);
+  }
+
+  let pendingImport = null;
+
+  function applyImport(mode) {
+    const json = pendingImport;
+    if (!json) return;
+    const src = json.data;
+
+    if (mode === 'replace') {
+      saveData({ machines: src.machines, items: src.items });
+      try {
+        if (json.customTheme && typeof json.customTheme === 'object') {
+          localStorage.setItem(CUSTOM_KEY, JSON.stringify(json.customTheme));
+        }
+        if (typeof json.theme === 'string' &&
+            (json.theme === 'custom' ? json.customTheme : THEMES.some(t => t.id === json.theme))) {
+          setTheme(json.theme);
+        }
+      } catch (err) {}
+    } else {
+      // 追記：同じホストのマシンは既存のものにまとめ、重複プロジェクトは省く
+      const data = loadData();
+      const idMap = {};
+      for (const m of src.machines) {
+        let existing = data.machines.find(x => x.host === m.host);
+        if (!existing) {
+          existing = { id: uid(), name: m.name, host: m.host };
+          data.machines.push(existing);
+        }
+        idMap[m.id] = existing.id;
+      }
+      for (const it of src.items) {
+        const machineId = idMap[it.machineId];
+        if (!machineId) continue;
+        const path = it.path || '';
+        const dup = data.items.some(x =>
+          x.machineId === machineId && Number(x.port) === Number(it.port) && (x.path || '') === path);
+        if (dup) continue;
+        data.items.push({ id: uid(), machineId, name: it.name, port: it.port, path });
+      }
+      saveData(data);
+    }
+
+    closeModal();
+    render();
+  }
 
   // 初期レンダー
   render();
